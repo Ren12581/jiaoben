@@ -1,8 +1,7 @@
-const Compatible_With_Bettbox = { ruleOptionsEnable: true, policyGroupOptions: ['AI', 'Google'] };
-const ruleOptionsEnable = { AI: true, Google: true };
-// XM-Bettbox-Fix v2: Bettbox 会在内核加载前删掉名为 GLOBAL 的策略组，且规则模式不显示 GLOBAL，
-// 所以不能照搬 FlClash 的 GLOBAL。把机场原总入口（顺畅网络）放在第一位、成员只放地区手动/自动对，
-// 它就是 Bettbox 里的等价总入口；全局模式下 Bettbox 也默认选第一个非 GLOBAL 组。不改 DNS、TUN、节点参数。
+// XM-Bettbox-Fix v3（极简呈现版）：只改 proxy-groups 的呈现，不动 rules、DNS、TUN、节点参数。
+// 机场原总入口（顺畅网络）同名保留并放在第一位，成员只放地区手动/自动对——原规则里指向
+// “顺畅网络”的条目一字不改，自动跟随新总入口的选择。其他原有策略组全部保留但 hidden，
+// 规则引用它们时照常生效，只是不再出现在列表里。没有 AI/Google 组，不插入、不改写任何规则。
 function main(config) {
   const old = Array.isArray(config["proxy-groups"]) ? config["proxy-groups"] : [];
   const nodes = Array.isArray(config.proxies) ? config.proxies : [];
@@ -60,14 +59,14 @@ function main(config) {
     return config;
   }
   const nodeNames = nodes.filter(p=>p && typeof p.name==="string").map(p=>p.name);
-  const used = new Set([...nodeNames,...providers,...protectedNames,"GLOBAL","DIRECT","REJECT","REJECT-DROP","PASS","COMPATIBLE"]);
+  const used = new Set([...nodeNames,...providers,...[...oldByName.keys()].filter(n=>n!=="顺畅网络"),"GLOBAL","DIRECT","REJECT","REJECT-DROP","PASS","COMPATIBLE"]);
   const fresh = label => {
     let name = label;
     while (used.has(name)) name += " ·";
     used.add(name);
     return name;
   };
-  const top = fresh(oldByName.has("顺畅网络") ? "顺畅网络" : "XM 总入口"), aiName = fresh("AI"), googleName = fresh("Google");
+  const top = fresh(oldByName.has("顺畅网络") ? "顺畅网络" : "XM 总入口");
   const meta = /剩余流量|剩餘流量|套餐到期|到期时间|到期時間|订阅到期|訂閱到期|下次重置|请勿分享|請勿分享|官网地址|官網地址|更新订阅|更新訂閱/i;
   const buckets = new Map();
   for (const n of nodeNames) {
@@ -95,7 +94,6 @@ function main(config) {
 
   const keyToDef = new Map(defs.map(d=>[d[1]+" "+d[0],d]));
   const known = defs.map(d=>d[2].source+"|"+d[1]).join("|");
-  let usChoice = null;
   for (const k of new Set([...keyToDef.keys(),...buckets.keys()])) {
     if (!buckets.has(k)) continue;
     const members = [...buckets.get(k)], d = keyToDef.get(k);
@@ -117,61 +115,9 @@ function main(config) {
       regional.push(auto);
       choices.push(autoName);
     }
-    // Provider-side membership is not known at script time. Do not default AI
-    // to a potentially empty US group unless we already have a US node.
-    if (k==="🇺🇸 美国" && members.length) usChoice = autoName || manual;
   }
-  const opts = typeof ruleOptionsEnable==="object" ? ruleOptionsEnable : {};
   const root = select(top,choices);
-  const ai = select(aiName, opts.AI===false ? [top] : [ ...(usChoice?[usChoice]:[]),top,...choices ]);
-  const google = select(googleName, opts.Google===false ? [top] : [top,...choices]);
-  const groups = [root,ai,google,...regional,...old.filter(g=>g && protectedNames.has(g.name)).map(g=>({...g,hidden:true}))];
-  const removed = new Set([...oldByName.keys()].filter(n=>!protectedNames.has(n)));
-  // A legacy default group may still be needed by DNS or by a chained node.
-  // Keep its definition for that dependency, but route ordinary traffic to XM.
-  const trafficRoots = new Set(["顺畅网络","默认代理","GLOBAL"]);
-  const aiDomains = /openai|anthropic|chatgpt|claude|gemini|aistudio|generativelanguage|oaistatic|oaiusercontent/i;
-  const googleDomains = /google|gmail|youtube|youtu\.be|ytimg|gstatic|ggpht|blogspot|googleusercontent|xn--ngstr-lra8j\.com/i;
-
-  const rewrite = r => {
-    if (typeof r!=="string") return r;
-    const a = r.split(",");
-    let i = a.length-1;
-    while (i>0 && /^(no-resolve|src)$/i.test(a[i].trim())) i--;
-    if (i<1) return r;
-    const n = a[i].trim();
-    if (removed.has(n) || trafficRoots.has(n)) a[i] = top;
-    if (a[i].trim()===top && /^DOMAIN(?:-SUFFIX|-KEYWORD)?$/i.test(a[0].trim())) {
-      if (aiDomains.test(a[1])) a[i] = aiName;
-      else if (googleDomains.test(a[1])) a[i] = googleName;
-    }
-    return a.join(",");
-  };
-  if (Array.isArray(config.rules)) {
-    const rules = config.rules.map(rewrite);
-    const domains = ["chatgpt.com","openai.com","oaistatic.com","oaiusercontent.com","claude.ai","anthropic.com","gemini.google.com","aistudio.google.com","generativelanguage.googleapis.com"];
-    // Preserve explicit domain rules. Add XM's missing AI routes ahead of
-    // a generic Google suffix or MATCH, but not ahead of exact overrides.
-    const candidates = domains.filter(domain=>!rules.some(r=>{
-      if(typeof r!=="string") return false;
-      const [type,value=""] = r.split(",");
-      return /^DOMAIN(?:-SUFFIX)?$/i.test(type.trim()) && value.trim().toLowerCase()===domain;
-    })).map(domain=>(domain==="generativelanguage.googleapis.com"?"DOMAIN":"DOMAIN-SUFFIX")+","+domain+","+aiName);
-    for (const r of candidates) {
-      const domain = r.split(",")[1];
-      const match = rules.findIndex(x=>{
-        if(typeof x!=="string") return false;
-        const [type,value=""] = x.split(",");
-        const suffix = value.trim().toLowerCase();
-        return /^MATCH$/i.test(type.trim()) || (/^DOMAIN-SUFFIX$/i.test(type.trim()) && !!suffix && domain.endsWith("."+suffix));
-      });
-      rules.splice(match<0?rules.length:match,0,r);
-    }
-    config.rules = rules;
-  }
-  if (config["sub-rules"]) for (const k of Object.keys(config["sub-rules"])) {
-    if (Array.isArray(config["sub-rules"][k])) config["sub-rules"][k]=config["sub-rules"][k].map(rewrite);
-  }
+  const groups = [root,...regional,...old.filter(g=>g && g.name!==top).map(g=>({...g,hidden:true}))];
   config["proxy-groups"] = groups;
   return config;
 }
