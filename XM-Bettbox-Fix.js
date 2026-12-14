@@ -1,6 +1,8 @@
-const Compatible_With_Bettbox = { ruleOptionsEnable: true };
-var ruleOptionsEnable = { AI: true, Google: true };
-// XM-Bettbox-Fix v1: 按原 XM 的地区、测速和 AI/Google 规则适配，不改 DNS、TUN、节点连接参数。
+const Compatible_With_Bettbox = { ruleOptionsEnable: true, policyGroupOptions: ['AI', 'Google'] };
+const ruleOptionsEnable = { AI: true, Google: true };
+// XM-Bettbox-Fix v2: Bettbox 会在内核加载前删掉名为 GLOBAL 的策略组，且规则模式不显示 GLOBAL，
+// 所以不能照搬 FlClash 的 GLOBAL。把机场原总入口（顺畅网络）放在第一位、成员只放地区手动/自动对，
+// 它就是 Bettbox 里的等价总入口；全局模式下 Bettbox 也默认选第一个非 GLOBAL 组。不改 DNS、TUN、节点参数。
 function main(config) {
   const old = Array.isArray(config["proxy-groups"]) ? config["proxy-groups"] : [];
   const nodes = Array.isArray(config.proxies) ? config.proxies : [];
@@ -65,7 +67,7 @@ function main(config) {
     used.add(name);
     return name;
   };
-  const top = fresh("XM 总入口"), aiName = fresh("AI"), googleName = fresh("Google");
+  const top = fresh(oldByName.has("顺畅网络") ? "顺畅网络" : "XM 总入口"), aiName = fresh("AI"), googleName = fresh("Google");
   const meta = /剩余流量|剩餘流量|套餐到期|到期时间|到期時間|订阅到期|訂閱到期|下次重置|请勿分享|請勿分享|官网地址|官網地址|更新订阅|更新訂閱/i;
   const buckets = new Map();
   for (const n of nodeNames) {
@@ -81,20 +83,16 @@ function main(config) {
   const choices = [], regional = [];
   const select = (name, members) => ({name,type:"select",proxies:[...new Set(members)],url,hidden:false});
   const speed = (name, members) => ({name,type:"url-test",proxies:members,url,interval:600,tolerance:50,lazy:true,hidden:false});
-  if (runtime) {
-    const all = fresh("XM 全部节点自动");
-    const pool = speed(all, [...new Set(nodeNames.filter(n=>n && !meta.test(n)))]);
-    pool.use = providers.slice();
-    pool["exclude-filter"] = "(?i)(?:" + meta.source + ")";
-    pool["empty-fallback"] = "REJECT";
-    regional.push(pool);
-    choices.push(all);
+  // 只有纯 provider 订阅（脚本阶段看不到节点名）才预建全部地区组；
+  // 已有内联节点时只建实际存在的地区，避免 Bettbox 里多出一排空组和“全部节点自动”。
+  if (runtime && !buckets.size) {
     for (const [country, flag] of defs) {
       const k = flag + " " + country;
       if (!buckets.has(k)) buckets.set(k, new Set());
     }
     if (!buckets.has("其他地区")) buckets.set("其他地区",new Set());
   }
+
   const keyToDef = new Map(defs.map(d=>[d[1]+" "+d[0],d]));
   const known = defs.map(d=>d[2].source+"|"+d[1]).join("|");
   let usChoice = null;
